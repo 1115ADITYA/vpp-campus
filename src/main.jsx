@@ -2,11 +2,11 @@ import React from 'react'
 import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  ArrowLeft, ArrowRight, ArrowUp, Box, ChevronDown, Eye, CircleHelp, Compass, Expand,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, ChevronDown, Eye, CircleHelp, Compass, Expand,
   Footprints, Layers3, LocateFixed, Map, MapPin, QrCode, Route, RotateCcw, ScanLine, X,
 } from 'lucide-react'
 import Campus2D from './Campus2D'
-import { checkpoint, describeRoute, destinations, findRoute, floors, places } from './campus'
+import { checkpoint, describeRoute, destinations, findRoute, floors, outdoorPoints, places, routeMode, turnAt } from './campus'
 import './style.css'
 
 const Campus3D = lazy(() => import('./Campus3D'))
@@ -24,12 +24,15 @@ function getInitialRoute() {
   const from = query.get('from')
   const to = query.get('to')
   return {
-    from: checkpoint(from) ? from : 'entrance',
-    to: destinations.includes(to) ? to : '216',
+    from: checkpoint(from) ? from : 'gate',
+    to: destinations.includes(to) ? to : '113',
     mode: query.get('via') === 'lift' ? 'lift' : 'stairs',
-    view: ['2d', '3d', 'walk'].includes(query.get('view')) ? query.get('view') : '3d',
+    view: ['2d', '3d', 'walk'].includes(query.get('view')) ? query.get('view') : 'walk',
   }
 }
+
+const connectionOptions = floors.flatMap(({ id }) => ['stairs', 'lift'].map((type) => `${type}-${id}`)).filter(checkpoint)
+const turnIcons = { straight: ArrowUp, left: ArrowLeft, right: ArrowRight, up: ArrowUp, down: ArrowDown, back: RotateCcw, arrive: MapPin }
 
 function CheckpointDialog({ from, to, mode, close }) {
   const dialog = useRef(null)
@@ -75,10 +78,8 @@ function CheckpointDialog({ from, to, mode, close }) {
       <label className="field">Checkpoint
         <span className="select-wrap">
           <select aria-label="Checkpoint" value={point} onChange={(event) => setPoint(event.target.value)}>
-            <option value="entrance">Building Entrance</option>
-            {floors.flatMap(({ id, label }) => ['stairs', 'lift'].map((type) => (
-              <option key={`${type}-${id}`} value={`${type}-${id}`}>{checkpoint(`${type}-${id}`).name} · {label}</option>
-            )))}
+            {outdoorPoints.map((key) => <option key={key} value={key}>{places[key].name}</option>)}
+            {connectionOptions.map((id) => <option key={id} value={id}>{checkpoint(id).name} · {checkpoint(id).description}</option>)}
             {destinations.map((id) => <option key={id} value={id}>{places[id].name} {id}</option>)}
           </select>
           <ChevronDown size={16} />
@@ -104,21 +105,32 @@ function App() {
   const [qrOpen, setQrOpen] = useState(false)
   const [help, setHelp] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const mapRef = useRef(null)
+  const activeMode = routeMode(from, to, mode)
   const route = useMemo(() => findRoute(from, to, mode), [from, to, mode])
-  const steps = useMemo(() => describeRoute(from, to, mode), [from, to, mode])
+  const steps = useMemo(() => describeRoute(route, activeMode), [route, activeMode])
   const source = checkpoint(from)
   const destination = places[to]
   const activePoint = route[waypoint]?.floor === floor ? route[waypoint] : null
   const mapProps = { floor: floors[floor], route, target: to, reset, walk: view === 'walk', waypoint: activePoint ? waypoint : null }
+  const knownPoint = checkpoint(activePoint?.id)
   const walkCaption = activePoint?.id === to ? `${destination.name} ${to}`
-    : activePoint?.id === from ? source.name
-      : /^(lift|stairs)-[0-2]$/.test(activePoint?.id) ? checkpoint(activePoint.id).name
-        : floor === 0 ? 'Entrance and ground-floor corridor' : 'A Wing corridor'
+    : knownPoint?.name ?? (floor === 0 ? 'Ground-floor corridor' : 'Indoor corridor')
+  const activeTurn = activePoint ? turnAt(route, waypoint) : null
+  const TurnIcon = turnIcons[activeTurn] ?? LocateFixed
+  const nextPoint = activePoint ? route[waypoint + 1] : null
+  const nextAction = !nextPoint ? 'Arrived'
+    : nextPoint.floor !== floor ? `Take ${activeMode} to ${floors[nextPoint.floor].short}`
+      : nextPoint.id === 'entrance' ? 'Approach the building'
+        : activePoint.id === 'gate' ? 'Enter campus'
+          : activePoint.id === 'entrance' ? 'Enter building'
+            : nextPoint.id.startsWith('door-') ? 'Approach room'
+              : nextPoint.id === to ? 'Enter room' : 'Move forward'
 
   function showFloor(nextFloor) {
     setFloor(nextFloor)
     const nextWaypoint = route.findIndex((node) => node.floor === nextFloor)
-    if (nextWaypoint !== -1) setWaypoint(nextWaypoint)
+    if (nextWaypoint !== -1) moveTo(nextWaypoint)
   }
 
   function moveTo(nextWaypoint) {
@@ -126,9 +138,8 @@ function App() {
     if (!next) return
     setWaypoint(nextWaypoint)
     setFloor(next.floor)
-    const direction = nextWaypoint === route.length - 1 ? steps.length - 1
-      : next.floor === destination.floor && source.floor !== destination.floor ? steps.length - 2 : 0
-    setStep(Math.max(0, direction))
+    const direction = steps.reduce((current, item, index) => item.index <= nextWaypoint ? index : current, 0)
+    setStep(direction)
   }
 
   function changeRoute(nextFrom, nextTo, nextMode) {
@@ -144,20 +155,38 @@ function App() {
   }
 
   function showStep(index) {
-    setStep(index)
-    if (index === steps.length - 1) {
-      setWaypoint(Math.max(0, route.length - 1))
-      setFloor(steps[index].floor)
-    } else {
-      showFloor(steps[index].floor)
+    const next = steps[index]
+    if (next) moveTo(next.index)
+  }
+
+  async function toggleFullscreen() {
+    if (document.fullscreenElement === mapRef.current) {
+      await document.exitFullscreen()
+      return
+    }
+    if (expanded) {
+      setExpanded(false)
+      return
+    }
+    try {
+      await mapRef.current.requestFullscreen()
+      setExpanded(true)
+    } catch {
+      setExpanded(true)
     }
   }
 
   useEffect(() => {
+    const updateFullscreen = () => setExpanded(document.fullscreenElement === mapRef.current)
     const exitExpanded = (event) => { if (event.key === 'Escape') setExpanded(false) }
+    document.addEventListener('fullscreenchange', updateFullscreen)
     window.addEventListener('keydown', exitExpanded)
-    return () => window.removeEventListener('keydown', exitExpanded)
+    return () => {
+      document.removeEventListener('fullscreenchange', updateFullscreen)
+      window.removeEventListener('keydown', exitExpanded)
+    }
   }, [])
+
 
   return (
     <>
@@ -175,11 +204,11 @@ function App() {
       <main className="workspace">
         <div className="page-heading">
           <div><h1>Campus wayfinding</h1><p>Find your way through A Wing and B Wing.</p></div>
-          <div className="heading-meta"><Layers3 size={17} /> Ground–Floor 2</div>
+          <div className="heading-meta"><Layers3 size={17} /> Ground–Floor 6</div>
         </div>
         {help && <div className="help-panel"><CircleHelp size={19} /><span>Drag to rotate the 3D model and pinch or scroll to zoom. In Walk view, drag to look around and use Forward or Back to move along the route. A checkpoint QR sets your starting location.</span></div>}
         <div className="workspace-grid">
-          <section className={`map-card${expanded ? ' is-expanded' : ''}`} aria-label="Campus map">
+          <section ref={mapRef} className={`map-card${expanded ? ' is-expanded' : ''}`} aria-label="Campus map">
             <div className="map-toolbar">
               <div className="map-title"><Map size={18} /><div><strong>Campus map</strong><span>{floors[floor].label}</span></div></div>
               <div className="map-actions">
@@ -188,7 +217,7 @@ function App() {
                   <button aria-pressed={view === '3d'} onClick={() => setView('3d')}><Box size={16} /> 3D</button>
                   <button aria-pressed={view === 'walk'} onClick={() => setView('walk')}><Eye size={16} /> Walk</button>
                 </div>
-                <button className="icon-button maximize" aria-label={expanded ? 'Close expanded map' : 'Expand map'} onClick={() => setExpanded(!expanded)}>{expanded ? <X size={19} /> : <Expand size={17} />}</button>
+                <button className="icon-button maximize" aria-label={expanded ? 'Exit fullscreen' : 'Enter fullscreen'} title={expanded ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>{expanded ? <X size={19} /> : <Expand size={17} />}</button>
               </div>
             </div>
             <div className={`map-stage${view === 'walk' ? ' walk-stage' : ''}`}>
@@ -207,10 +236,13 @@ function App() {
               </div>
               {view === 'walk' && (
                 <div className="walk-ui">
-                  <div className="walk-location" aria-live="polite"><small>{floors[floor].label}</small><strong>{walkCaption}</strong><span>{activePoint ? 'Drag to look around' : 'Choose a floor on your route to continue walking'}</span></div>
+                  <div className="walk-location" aria-live="polite">
+                    <TurnIcon className="walk-turn-icon" size={28} strokeWidth={2.6} />
+                    <div><small>{['gate', 'garden'].includes(activePoint?.id) ? 'Campus grounds' : floors[floor].label}</small><strong>{walkCaption}</strong><span>{activePoint ? steps[step]?.title : 'Select a floor on your route to continue'}</span></div>
+                  </div>
                   <div className="walk-controls" aria-label="Walk controls">
                     <button className="icon-button" aria-label="Walk back" disabled={!activePoint || waypoint === 0} onClick={() => moveTo(waypoint - 1)}><ArrowLeft size={18} /></button>
-                    <button className="primary" disabled={!activePoint || waypoint >= route.length - 1} onClick={() => moveTo(waypoint + 1)}>{activePoint?.id === to ? 'Arrived' : 'Walk forward'} <ArrowRight size={17} /></button>
+                    <button className="primary" disabled={!activePoint || waypoint >= route.length - 1} onClick={() => moveTo(waypoint + 1)}>{activePoint ? nextAction : 'Walk'} <TurnIcon size={18} /></button>
                   </div>
                 </div>
               )}
@@ -228,33 +260,36 @@ function App() {
               <label className="field"><span><LocateFixed size={15} /> Starting point</span>
                 <span className="select-wrap">
                   <select aria-label="Starting point" value={from} onChange={(event) => changeRoute(event.target.value, to, mode)}>
-                    <option value="entrance">Building Entrance</option>
-                    {destinations.map((key) => <option key={key} value={key}>{places[key].name} {key}</option>)}
-                    {floors.flatMap(({ id, label }) => ['stairs', 'lift'].map((type) => (
-                      <option key={`${type}-${id}`} value={`${type}-${id}`}>{checkpoint(`${type}-${id}`).name} · {label}</option>
-                    )))}
+                    {outdoorPoints.map((key) => <option key={key} value={key}>{places[key].name}</option>)}
+                    {floors.map((level) => <optgroup key={level.id} label={level.label}>
+                      {level.rooms.map(({ number, name }) => <option key={number} value={number}>{name} {number}</option>)}
+                    </optgroup>)}
+                    {connectionOptions.map((id) => <option key={id} value={id}>{checkpoint(id).name} · {checkpoint(id).description}</option>)}
                   </select><ChevronDown size={16} />
                 </span>
               </label>
               <label className="field"><span><MapPin size={15} /> Destination</span>
                 <span className="select-wrap">
                   <select aria-label="Destination" value={to} onChange={(event) => changeRoute(from, event.target.value, mode)}>
-                    {destinations.map((key) => <option key={key} value={key}>{places[key].name} {key}</option>)}
+                    {floors.map((level) => <optgroup key={level.id} label={level.label}>
+                      {level.rooms.map(({ number, name }) => <option key={number} value={number}>{name} {number}</option>)}
+                    </optgroup>)}
                   </select><ChevronDown size={16} />
                 </span>
               </label>
               {(source.floor !== destination.floor || from.includes('-')) && (
                 <div className="mode-row" aria-label="Floor connection">
-                  <button aria-pressed={mode === 'stairs'} onClick={() => changeRoute(from, to, 'stairs')}><Footprints size={16} /> Stairs</button>
-                  <button aria-pressed={mode === 'lift'} onClick={() => changeRoute(from, to, 'lift')}><ArrowUp size={17} /> Lift</button>
+                  <button aria-pressed={activeMode === 'stairs'} onClick={() => changeRoute(from, to, 'stairs')}><Footprints size={16} /> Stairs</button>
+                  <button aria-pressed={activeMode === 'lift'} disabled={Math.max(source.floor, destination.floor) === 6} onClick={() => changeRoute(from, to, 'lift')}><ArrowUp size={17} /> Lift</button>
                 </div>
               )}
+              {source.floor !== destination.floor && Math.max(source.floor, destination.floor) === 6 && <p className="lift-note">Lift service to Floor 6 needs an on-site check.</p>}
             </div>
             <div className="directions">
               <div className="directions-heading"><h3>Directions</h3><span>{steps.length} {steps.length === 1 ? 'step' : 'steps'}</span></div>
               <ol>
                 {steps.map((item, index) => (
-                  <li key={item.title}>
+                  <li key={item.index}>
                     <button className={step === index ? 'current-step' : ''} aria-current={step === index ? 'step' : undefined} onClick={() => showStep(index)}>
                       <span className="step-number">{index + 1}</span>
                       <span className="step-copy"><strong>{item.title}</strong><span>{item.body}</span></span>
@@ -269,13 +304,11 @@ function App() {
             </div>
           </aside>
         </div>
-        <footer className="workspace-footer"><ScanLine size={16} /><span>Illustrated from the architectural plans. Room interiors are approximate. Verify access and lift availability on site.</span></footer>
+        <footer className="workspace-footer"><ScanLine size={16} /><span>Floor layouts are based on the architectural plans. The gate, garden, room finishes, and furniture are illustrative.</span></footer>
       </main>
-      {qrOpen && <CheckpointDialog from={from} to={to} mode={mode} close={() => setQrOpen(false)} />}
+      {qrOpen && <CheckpointDialog from={from} to={to} mode={activeMode} close={() => setQrOpen(false)} />}
     </>
   )
 }
 
 createRoot(document.getElementById('root')).render(<App />)
-
-
