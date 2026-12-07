@@ -2,7 +2,7 @@ import React from 'react'
 import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  ArrowLeft, ArrowRight, ArrowUp, Box, ChevronDown, CircleHelp, Compass, Expand,
+  ArrowLeft, ArrowRight, ArrowUp, Box, ChevronDown, Eye, CircleHelp, Compass, Expand,
   Footprints, Layers3, LocateFixed, Map, MapPin, QrCode, Route, RotateCcw, ScanLine, X,
 } from 'lucide-react'
 import Campus2D from './Campus2D'
@@ -27,6 +27,7 @@ function getInitialRoute() {
     from: checkpoint(from) ? from : 'entrance',
     to: destinations.includes(to) ? to : '216',
     mode: query.get('via') === 'lift' ? 'lift' : 'stairs',
+    view: ['2d', '3d', 'walk'].includes(query.get('view')) ? query.get('view') : '3d',
   }
 }
 
@@ -96,7 +97,8 @@ function App() {
   const [to, setTo] = useState(initial.to)
   const [mode, setMode] = useState(initial.mode)
   const [floor, setFloor] = useState(checkpoint(initial.from).floor)
-  const [view, setView] = useState('3d')
+  const [view, setView] = useState(initial.view)
+  const [waypoint, setWaypoint] = useState(0)
   const [step, setStep] = useState(0)
   const [reset, setReset] = useState(0)
   const [qrOpen, setQrOpen] = useState(false)
@@ -106,13 +108,35 @@ function App() {
   const steps = useMemo(() => describeRoute(from, to, mode), [from, to, mode])
   const source = checkpoint(from)
   const destination = places[to]
-  const mapProps = { floor: floors[floor], route, target: to, reset }
+  const activePoint = route[waypoint]?.floor === floor ? route[waypoint] : null
+  const mapProps = { floor: floors[floor], route, target: to, reset, walk: view === 'walk', waypoint: activePoint ? waypoint : null }
+  const walkCaption = activePoint?.id === to ? `${destination.name} ${to}`
+    : activePoint?.id === from ? source.name
+      : /^(lift|stairs)-[0-2]$/.test(activePoint?.id) ? checkpoint(activePoint.id).name
+        : floor === 0 ? 'Entrance and ground-floor corridor' : 'A Wing corridor'
+
+  function showFloor(nextFloor) {
+    setFloor(nextFloor)
+    const nextWaypoint = route.findIndex((node) => node.floor === nextFloor)
+    if (nextWaypoint !== -1) setWaypoint(nextWaypoint)
+  }
+
+  function moveTo(nextWaypoint) {
+    const next = route[nextWaypoint]
+    if (!next) return
+    setWaypoint(nextWaypoint)
+    setFloor(next.floor)
+    const direction = nextWaypoint === route.length - 1 ? steps.length - 1
+      : next.floor === destination.floor && source.floor !== destination.floor ? steps.length - 2 : 0
+    setStep(Math.max(0, direction))
+  }
 
   function changeRoute(nextFrom, nextTo, nextMode) {
     setFrom(nextFrom)
     setTo(nextTo)
     setMode(nextMode)
     setStep(0)
+    setWaypoint(0)
     setFloor(checkpoint(nextFrom).floor)
     const url = new URL(location.href)
     for (const [key, value] of Object.entries({ from: nextFrom, to: nextTo, via: nextMode })) url.searchParams.set(key, value)
@@ -121,7 +145,12 @@ function App() {
 
   function showStep(index) {
     setStep(index)
-    setFloor(steps[index].floor)
+    if (index === steps.length - 1) {
+      setWaypoint(Math.max(0, route.length - 1))
+      setFloor(steps[index].floor)
+    } else {
+      showFloor(steps[index].floor)
+    }
   }
 
   useEffect(() => {
@@ -148,7 +177,7 @@ function App() {
           <div><h1>Campus wayfinding</h1><p>Find your way through A Wing and B Wing.</p></div>
           <div className="heading-meta"><Layers3 size={17} /> Ground–Floor 2</div>
         </div>
-        {help && <div className="help-panel"><CircleHelp size={19} /><span>Drag to rotate the 3D model and pinch or scroll to zoom. Select a floor to explore it, or tap a direction to jump to its floor. A checkpoint QR sets your starting location.</span></div>}
+        {help && <div className="help-panel"><CircleHelp size={19} /><span>Drag to rotate the 3D model and pinch or scroll to zoom. In Walk view, drag to look around and use Forward or Back to move along the route. A checkpoint QR sets your starting location.</span></div>}
         <div className="workspace-grid">
           <section className={`map-card${expanded ? ' is-expanded' : ''}`} aria-label="Campus map">
             <div className="map-toolbar">
@@ -157,25 +186,35 @@ function App() {
                 <div className="segmented" aria-label="Map view">
                   <button aria-pressed={view === '2d'} onClick={() => setView('2d')}><Map size={15} /> 2D</button>
                   <button aria-pressed={view === '3d'} onClick={() => setView('3d')}><Box size={16} /> 3D</button>
+                  <button aria-pressed={view === 'walk'} onClick={() => setView('walk')}><Eye size={16} /> Walk</button>
                 </div>
                 <button className="icon-button maximize" aria-label={expanded ? 'Close expanded map' : 'Expand map'} onClick={() => setExpanded(!expanded)}>{expanded ? <X size={19} /> : <Expand size={17} />}</button>
               </div>
             </div>
-            <div className="map-stage">
+            <div className={`map-stage${view === 'walk' ? ' walk-stage' : ''}`}>
               <div className="floor-switch" aria-label="Map floor">
                 <Layers3 size={18} className="floor-icon" />
                 {[...floors].reverse().map((item) => (
-                  <button key={item.id} aria-label={item.label} aria-pressed={item.id === floor} onClick={() => setFloor(item.id)}>{item.short}</button>
+                  <button key={item.id} aria-label={item.label} aria-pressed={item.id === floor} onClick={() => showFloor(item.id)}>{item.short}</button>
                 ))}
               </div>
               <div className="map-render">
-                {view === '3d' ? (
+                {view !== '2d' ? (
                   <MapBoundary fallback={<><Campus2D {...mapProps} /><div className="map-error">Showing 2D because 3D could not load.</div></>}>
                     <Suspense fallback={<Campus2D {...mapProps} />}><Campus3D {...mapProps} /></Suspense>
                   </MapBoundary>
                 ) : <Campus2D {...mapProps} />}
               </div>
-              {view === '3d' && <button className="icon-button reset" title="Reset camera" aria-label="Reset camera" onClick={() => setReset(reset + 1)}><RotateCcw size={19} /></button>}
+              {view === 'walk' && (
+                <div className="walk-ui">
+                  <div className="walk-location" aria-live="polite"><small>{floors[floor].label}</small><strong>{walkCaption}</strong><span>{activePoint ? 'Drag to look around' : 'Choose a floor on your route to continue walking'}</span></div>
+                  <div className="walk-controls" aria-label="Walk controls">
+                    <button className="icon-button" aria-label="Walk back" disabled={!activePoint || waypoint === 0} onClick={() => moveTo(waypoint - 1)}><ArrowLeft size={18} /></button>
+                    <button className="primary" disabled={!activePoint || waypoint >= route.length - 1} onClick={() => moveTo(waypoint + 1)}>{activePoint?.id === to ? 'Arrived' : 'Walk forward'} <ArrowRight size={17} /></button>
+                  </div>
+                </div>
+              )}
+              {view !== '2d' && <button className="icon-button reset" title="Reset camera" aria-label="Reset camera" onClick={() => setReset(reset + 1)}><RotateCcw size={19} /></button>}
             </div>
             <footer className="map-footer">
               <div className="legend"><span><i className="legend-route" /> Route</span><span><i className="legend-start" /> Start</span><span><i className="legend-room" /> Destination room</span></div>
@@ -230,7 +269,7 @@ function App() {
             </div>
           </aside>
         </div>
-        <footer className="workspace-footer"><ScanLine size={16} /><span>Prototype based on the architectural plans. Room access and lift availability need an on-site check.</span></footer>
+        <footer className="workspace-footer"><ScanLine size={16} /><span>Illustrated from the architectural plans. Room interiors are approximate. Verify access and lift availability on site.</span></footer>
       </main>
       {qrOpen && <CheckpointDialog from={from} to={to} mode={mode} close={() => setQrOpen(false)} />}
     </>

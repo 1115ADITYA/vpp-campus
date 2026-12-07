@@ -55,11 +55,11 @@ export const floors = [
 
 export const places = {
   entrance: { name: 'Building Entrance', description: 'Ground floor', floor: 0, point: [55, 43] },
-  '016': { name: 'Reception', description: 'A Wing · Ground floor · Room 016', floor: 0, point: [84.5, 35] },
-  '018': { name: 'First Aid', description: 'A Wing · Ground floor · Room 018', floor: 0, point: [93, 35] },
-  '113': { name: 'Library & Reading Room', description: 'A Wing · First floor · Room 113', floor: 1, point: [90, 35] },
-  '215': { name: 'Placement Office', description: 'A Wing · Second floor · Room 215', floor: 2, point: [96.5, 35] },
-  '216': { name: 'Seminar Hall', description: 'A Wing · Second floor · Room 216', floor: 2, point: [103.5, 35] },
+  '016': { name: 'Reception', description: 'A Wing · Ground floor · Room 016', floor: 0, point: [84.5, 30] },
+  '018': { name: 'First Aid', description: 'A Wing · Ground floor · Room 018', floor: 0, point: [93, 30] },
+  '113': { name: 'Library & Reading Room', description: 'A Wing · First floor · Room 113', floor: 1, point: [93.5, 30] },
+  '215': { name: 'Placement Office', description: 'A Wing · Second floor · Room 215', floor: 2, point: [96.5, 30] },
+  '216': { name: 'Seminar Hall', description: 'A Wing · Second floor · Room 216', floor: 2, point: [103.5, 29.5] },
 }
 
 export const connections = {
